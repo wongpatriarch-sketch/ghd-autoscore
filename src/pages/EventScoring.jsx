@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react'
 import { Modal, Badge } from '../components/ui.jsx'
+import NameCorrection from '../components/NameCorrection.jsx'
 import { parseNames, makeBatchId } from '../lib/utils.js'
 import { countCards, validateEventForm, computeEventScores } from '../lib/eventForm.js'
 import { api } from '../lib/api.js'
 
 const HOURS_OPTIONS = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0]
 let cardSeq = 1
-const newCard = () => ({ id: cardSeq++, hours: 1.0, coaches: '', participants: '' })
+const newCard = () => ({ id: cardSeq++, hours: 1.0, coaches: '', participants: '', partialGroups: [] })
 
 export default function EventScoring ({ cfg, excel, reloadExcel, recordAfterWrite, notifyWritten, showAlert }) {
   const [activityName, setActivityName] = useState('')
@@ -15,12 +16,13 @@ export default function EventScoring ({ cfg, excel, reloadExcel, recordAfterWrit
   const [rehearsals, setRehearsals] = useState([newCard()])
   const [formal, setFormal] = useState({ hours: 1.0, participants: '', stageCrew: '' })
 
-  const [unknownModal, setUnknownModal] = useState(null) // { names: [], resolutions: {} }
+  const [unknownModal, setUnknownModal] = useState(null)
+  const [resolutions, setResolutions] = useState({})
   const [preview, setPreview] = useState(null) // { rows, scores }
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState('')
 
-  const roster = useMemo(() => (excel?.members || []).map(m => m.name), [excel])
+  const roster = useMemo(() => [...new Set((excel?.members || []).map(m => m.name))], [excel])
   const rosterSet = useMemo(() => new Set(roster), [roster])
   const dupSet = useMemo(() => new Set(excel?.duplicateNames || []), [excel])
 
@@ -37,8 +39,14 @@ export default function EventScoring ({ cfg, excel, reloadExcel, recordAfterWrit
     const items = [] // { name, source }
     const push = (text, source) => parseNames(text).forEach(n => items.push({ name: n, source }))
     push(headCoaches, '主教官')
-    trainings.forEach((t, i) => { push(t.coaches, `训练${i + 1}教官`); push(t.participants, `训练${i + 1}参训`) })
-    rehearsals.forEach((r, i) => { push(r.coaches, `彩排${i + 1}教官`); push(r.participants, `彩排${i + 1}参训`) })
+    for (const [cards, kind] of [[trainings, '训练'], [rehearsals, '彩排']]) {
+      cards.forEach((card, i) => {
+        const session = `${kind}${i + 1}`
+        push(card.coaches, session + '教官')
+        push(card.participants, session + '参训')
+        card.partialGroups.forEach(group => push(group.participants, `${session}部分参训（${group.hours} 小时）`))
+      })
+    }
     push(formal.participants, '正式参加')
     push(formal.stageCrew, '正式场务')
     return items
@@ -52,7 +60,13 @@ export default function EventScoring ({ cfg, excel, reloadExcel, recordAfterWrit
     return validateEventForm({ ...form(), excel })
   }
 
-  const computeScores = (resolutions = {}) => computeEventScores({ ...form(), rosterSet, dupSet }, resolutions)
+  const openPreview = () => {
+    const result = computeEventScores({ ...form(), rosterSet, dupSet }, resolutions)
+    if (result.error) { setFormError(result.error); return }
+    setFormError('')
+    setUnknownModal(null)
+    setPreview(result)
+  }
 
   const onGeneratePreview = () => {
     const err = validate()
@@ -62,21 +76,11 @@ export default function EventScoring ({ cfg, excel, reloadExcel, recordAfterWrit
     if (unknown.length) {
       setUnknownModal({
         names: unknown,
-        sources: unknown.map(n => items.filter(i => i.name === n).map(i => i.source).join(' / ')),
-        resolutions: Object.fromEntries(unknown.map(n => [n, 'ignore']))
+        sources: unknown.map(n => items.filter(i => i.name === n).map(i => i.source).join(' / '))
       })
       return
     }
-    setPreview(computeScores({}))
-  }
-
-  const confirmUnknown = () => {
-    const resolutions = {}
-    for (const [n, v] of Object.entries(unknownModal.resolutions)) {
-      resolutions[n] = v === 'ignore' ? null : v
-    }
-    setUnknownModal(null)
-    setPreview(computeScores(resolutions))
+    openPreview()
   }
 
   const onCommit = async () => {
@@ -117,6 +121,7 @@ export default function EventScoring ({ cfg, excel, reloadExcel, recordAfterWrit
     await reloadExcel()
     notifyWritten(res, `已追加活动列「${name}」（主表第 ${res.data.column} 列），全表汇总分已重新计算`)
     setPreview(null)
+    setResolutions({})
     setActivityName(''); setHeadCoaches('')
     setTrainings([]); setRehearsals([newCard()])
     setFormal({ hours: 1.0, participants: '', stageCrew: '' })
@@ -140,9 +145,6 @@ export default function EventScoring ({ cfg, excel, reloadExcel, recordAfterWrit
             </div>
           </div>
         </div>
-        {formError && (
-          <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-300">⚠ {formError}</div>
-        )}
       </section>
 
       {/* 训练卡片 */}
@@ -155,15 +157,9 @@ export default function EventScoring ({ cfg, excel, reloadExcel, recordAfterWrit
         {trainings.map((t, i) => (
           <ScoreCard
             key={t.id}
-            index={i + 1}
             unitLabel={`第 ${i + 1} 次训练`}
-            hours={t.hours}
-            coaches={t.coaches}
-            participants={t.participants}
-            participantLabel="参训"
-            onHours={v => setTraining(t.id, { hours: v })}
-            onCoaches={v => setTraining(t.id, { coaches: v })}
-            onParticipants={v => setTraining(t.id, { participants: v })}
+            card={t}
+            update={patch => setTraining(t.id, patch)}
             onRemove={() => setTrainings(ts => ts.filter(x => x.id !== t.id))}
           />
         ))}
@@ -180,15 +176,9 @@ export default function EventScoring ({ cfg, excel, reloadExcel, recordAfterWrit
         {rehearsals.map((r, i) => (
           <ScoreCard
             key={r.id}
-            index={i + 1}
             unitLabel={`第 ${i + 1} 次彩排`}
-            hours={r.hours}
-            coaches={r.coaches}
-            participants={r.participants}
-            participantLabel="参训"
-            onHours={v => setRehearsal(r.id, { hours: v })}
-            onCoaches={v => setRehearsal(r.id, { coaches: v })}
-            onParticipants={v => setRehearsal(r.id, { participants: v })}
+            card={r}
+            update={patch => setRehearsal(r.id, patch)}
             onRemove={rehearsals.length > 1 ? () => setRehearsals(rs => rs.filter(x => x.id !== r.id)) : null}
           />
         ))}
@@ -222,7 +212,8 @@ export default function EventScoring ({ cfg, excel, reloadExcel, recordAfterWrit
           <div className="text-xs text-zinc-500">
             训练 {trainingCount} 张 · 彩排 {rehearsalCount} 张 · 正式 1 张
           </div>
-          <button className="btn-primary px-6" onClick={onGeneratePreview} disabled={busy}>生成预览</button>
+          {formError && !unknownModal && <span role="alert" className="mx-3 flex-1 text-right text-xs text-amber-300">{formError}</span>}
+          <button className="btn-primary shrink-0 px-6" onClick={onGeneratePreview} disabled={busy}>生成预览</button>
         </div>
       </div>
 
@@ -234,25 +225,16 @@ export default function EventScoring ({ cfg, excel, reloadExcel, recordAfterWrit
           </div>
           <div className="space-y-3">
             {unknownModal.names.map((n, i) => (
-              <div key={n} className="flex items-center gap-3 rounded-xl border border-white/[0.08] bg-white/[0.03] px-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium text-amber-200">{n}</div>
-                  <div className="text-[11px] text-zinc-500 truncate">来源：{unknownModal.sources[i]}</div>
-                </div>
-                <select
-                  className="input w-56 !py-1.5"
-                  value={unknownModal.resolutions[n]}
-                  onChange={e => setUnknownModal(m => ({ ...m, resolutions: { ...m.resolutions, [n]: e.target.value } }))}
-                >
-                  <option value="ignore">忽略该人员</option>
-                  {roster.map(rn => <option key={rn} value={rn}>修正为：{rn}</option>)}
-                </select>
-              </div>
+              <NameCorrection key={n} name={n} source={unknownModal.sources[i]} roster={roster}
+                value={Object.hasOwn(resolutions, n) ? resolutions[n] : ''}
+                onChange={value => { setResolutions(m => ({ ...m, [n]: value })); setFormError('') }}
+              />
             ))}
           </div>
+          {formError && <p role="alert" className="mt-3 text-xs text-amber-300">{formError}</p>}
           <div className="mt-5 flex justify-end gap-3">
             <button className="btn-ghost" onClick={() => setUnknownModal(null)}>返回修改</button>
-            <button className="btn-primary" onClick={confirmUnknown}>确认并继续</button>
+            <button className="btn-primary" onClick={openPreview}>确认并继续</button>
           </div>
         </Modal>
       )}
@@ -293,8 +275,14 @@ export default function EventScoring ({ cfg, excel, reloadExcel, recordAfterWrit
                             {r.duplicate && <span className="ml-2"><Badge tone="amber">同名待核对</Badge></span>}
                           </td>
                           <td className="td text-right font-mono text-zinc-400">{r.head || '—'}</td>
-                          <td className="td text-right font-mono text-zinc-400">{r.training || '—'}</td>
-                          <td className="td text-right font-mono text-zinc-400">{r.rehearsal || '—'}</td>
+                          {['training', 'rehearsal'].map(key => (
+                            <td key={key} className="td text-right font-mono text-zinc-400">
+                              {r[key] || '—'}
+                              {r.partialAttendance?.filter(p => p.key === key).map(p => (
+                                <div key={p.session} className="text-[11px] text-zinc-400">{p.session} · {p.hours} 小时</div>
+                              ))}
+                            </td>
+                          ))}
                           <td className="td text-right font-mono text-zinc-400">{r.formal || '—'}</td>
                           <td className="td text-right font-mono text-zinc-400">{r.stage || '—'}</td>
                           <td className="td text-right font-mono font-bold text-zinc-50">+{r.total}</td>
@@ -332,13 +320,16 @@ function CardSection ({ title, hint, count, onAdd, children }) {
   )
 }
 
-function ScoreCard ({ unitLabel, hours, coaches, participants, participantLabel, onHours, onCoaches, onParticipants, onRemove }) {
+function ScoreCard ({ unitLabel, card, update, onRemove }) {
+  const { hours, coaches, participants, partialGroups } = card
+  const shorter = HOURS_OPTIONS.filter(h => h < hours)
+  const updateGroup = (id, patch) => update({ partialGroups: partialGroups.map(g => g.id === id ? { ...g, ...patch } : g) })
   return (
     <div className="card p-5 relative group">
       <div className="flex items-center justify-between mb-4">
         <span className="text-xs font-semibold text-zinc-300">{unitLabel}</span>
         <div className="flex items-center gap-3">
-          <HoursSelect value={hours} onChange={onHours} />
+          <HoursSelect value={hours} onChange={v => update({ hours: v })} />
           {onRemove && (
             <button onClick={onRemove} className="w-7 h-7 rounded-lg border border-white/10 bg-white/[0.05] text-zinc-400 hover:text-red-400 hover:border-red-500/40 transition text-sm leading-none" title="删除本卡片">－</button>
           )}
@@ -347,23 +338,41 @@ function ScoreCard ({ unitLabel, hours, coaches, participants, participantLabel,
       <div className="grid grid-cols-2 gap-4">
         <div>
           <label className="label">教官 *（必填）</label>
-          <textarea className="input min-h-[64px] resize-y" placeholder="人名串，支持逗号、顿号、空格、换行分隔" value={coaches} onChange={e => onCoaches(e.target.value)} />
+          <textarea className="input min-h-[64px] resize-y" placeholder="人名串，支持逗号、顿号、空格、换行分隔" value={coaches} onChange={e => update({ coaches: e.target.value })} />
         </div>
         <div>
-          <label className="label">{participantLabel}（可以留空）</label>
-          <textarea className="input min-h-[64px] resize-y" placeholder="没有参训队员就留空，例如对外带训" value={participants} onChange={e => onParticipants(e.target.value)} />
+          <label className="label">全程参训（可以留空）</label>
+          <textarea className="input min-h-[64px] resize-y" placeholder="没有参训队员就留空，例如对外带训" value={participants} onChange={e => update({ participants: e.target.value })} />
         </div>
+      </div>
+      <div className="mt-3 space-y-3">
+        {partialGroups.map((group, i) => (
+          <div key={group.id} className="rounded-xl border border-white/10 p-3">
+            <div className="mb-2 flex flex-wrap items-center gap-3">
+              <span className="text-xs text-zinc-300">部分参训 {i + 1}</span>
+              <HoursSelect label="实际时长" value={group.hours} options={shorter} onChange={v => updateGroup(group.id, { hours: v })} />
+              <button className="btn-ghost ml-auto !py-1 text-xs" onClick={() => update({ partialGroups: partialGroups.filter(g => g.id !== group.id) })}>移除这组</button>
+            </div>
+            {!shorter.includes(group.hours) && <p className="mb-2 text-xs text-amber-300">原选 {group.hours} 小时，请核对本场时长，改选或移除这组。</p>}
+            <textarea className="input resize-y" rows={2} aria-label={`${unitLabel}部分参训第 ${i + 1} 组名单`} placeholder="填写参加这一时长的队员" value={group.participants} onChange={e => updateGroup(group.id, { participants: e.target.value })} />
+          </div>
+        ))}
+        <button className="btn-ghost !py-1.5 text-xs" disabled={!shorter.length}
+          title={shorter.length ? '按实际参加时长填写名单' : '本场已是最短的 0.5 小时'}
+          onClick={() => update({ partialGroups: [...partialGroups, { id: cardSeq++, hours: 0.5, participants: '' }] })}
+        >＋ 部分参训</button>
       </div>
     </div>
   )
 }
 
-function HoursSelect ({ value, onChange, label = '时长' }) {
+function HoursSelect ({ value, onChange, label = '时长', options = HOURS_OPTIONS }) {
   return (
     <label className="flex items-center gap-2 text-xs text-zinc-400">
       {label}
-      <select className="input !w-24 !py-1.5" value={value} onChange={e => onChange(parseFloat(e.target.value))}>
-        {HOURS_OPTIONS.map(h => <option key={h} value={h}>{h.toFixed(1)} 小时</option>)}
+      <select className="input !w-24 !py-1.5" value={options.includes(value) ? value : ''} onChange={e => onChange(parseFloat(e.target.value))}>
+        {!options.includes(value) && <option value="" disabled>请核对</option>}
+        {options.map(h => <option key={h} value={h}>{h.toFixed(1)} 小时</option>)}
       </select>
     </label>
   )

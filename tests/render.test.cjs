@@ -18,7 +18,7 @@ esbuild.buildSync({
   logLevel: 'silent'
 })
 
-const { pages, parseNames, summaryNote, validateEventForm, computeEventScores, countCards, React } = require(bundlePath)
+const { pages, parseNames, summaryNote, validateEventForm, computeEventScores, countCards, rankRoster, React } = require(bundlePath)
 const { renderToString } = require('react-dom/server')
 
 const noop = () => {}
@@ -357,6 +357,47 @@ t('summaryNote：汇总被纠正 / 公式没有保存结果 / 没有改动的公
   // 超过 3 行只列前 3 行
   const many = summaryNote({ untouchedRows: [{ name: '甲', row: 2 }, { name: '乙', row: 3 }, { name: '丙', row: 4 }, { name: '丁', row: 5 }] })
   assert.strictEqual(many, '有 4 行的明细里没有任何分数、汇总格里却是算出了数值的公式（多半是合计行），程序没有改动：第 2 行「甲」、第 3 行「乙」、第 4 行「丙」 等')
+})
+
+t('错名推荐：增删、换字、相邻字颠倒都优先于无关名字，并保留名册标记', () => {
+  const roster = ['钱小风', '陈雨航', '张三（后勤）']
+  for (const raw of ['陈宇航', '陈航', '陈小雨航', '陈航雨']) {
+    const [first] = rankRoster(raw, roster)
+    assert.strictEqual(first.name, '陈雨航')
+    assert.strictEqual(first.distance, 1)
+  }
+  assert.strictEqual(rankRoster('张三后勤', roster)[0].name, '张三（后勤）')
+})
+
+t('训练和彩排各按实际时长加分，同一场内全程身份重合只计一次', () => {
+  const full = card('赵六', '赵六', 2)
+  const session = { ...full, partialGroups: [{ hours: 0.5, participants: '王五、错名' }, { hours: 1.5, participants: '张三' }] }
+  const form = { ...baseForm(), trainings: [session, full], rehearsals: [session] }
+  assert.strictEqual(validateEventForm(form), '')
+  const { scores, rows } = computeEventScores({ ...form, rosterSet, dupSet }, { 错名: '王五' })
+  assert.deepStrictEqual(scores, { 赵六: 8, 李四: 2.5, 王五: 1.5, 张三: 3 })
+  assert.deepStrictEqual(rows.find(r => r.name === '张三').partialAttendance.map(p => [p.session, p.hours]), [['第 1 次训练', 1.5], ['第 1 次彩排', 1.5]])
+})
+
+t('部分名单按纠正后的姓名检查与教官、全程参训、另一部分参训组的冲突', () => {
+  for (const c of [card('赵六', '', 2), card('王五', '赵六', 2), card('王五', '', 2)]) {
+    c.partialGroups = []
+    if (!c.participants && c.coaches === '王五') c.partialGroups.push({ hours: 0.5, participants: '赵六' })
+    c.partialGroups.push({ hours: 1, participants: '错名' })
+    const form = { ...baseForm(), trainings: [], rehearsals: [c], rosterSet, dupSet }
+    assert.match(computeEventScores(form, { 错名: '赵六' }).error, /第 1 次彩排的「赵六」/)
+    assert.ok(computeEventScores(form, { 错名: null }).scores)
+  }
+})
+
+t('部分参训行要求教官、名单、半小时间隔以及短于全程的时长', () => {
+  const verify = (hours, participants = '李四', coaches = '王五') => validateEventForm({
+    ...baseForm(), rehearsals: [{ ...card(coaches, '', 2), partialGroups: [{ hours, participants }] }]
+  })
+  for (const hours of [0, 0.25, 1.75, 2, 2.5, NaN]) assert.match(verify(hours), /时长/)
+  assert.match(verify(1, '  '), /缺少名单/)
+  assert.match(verify(1, '李四', ''), /没有填教官/)
+  assert.strictEqual(verify(1.5), '')
 })
 
 console.log(`\n${passed} 项渲染测试通过${process.exitCode ? '（存在失败项）' : ''}`)

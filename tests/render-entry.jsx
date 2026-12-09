@@ -9,4 +9,5 @@ import ProjectHub from '../src/pages/ProjectHub.jsx'
 export const pages = { Workspace, Dashboard, EventScoring, BatchImport, HistoryCenter, ProjectHub }
 export { parseNames, summaryNote } from '../src/lib/utils.js'
 export { validateEventForm, computeEventScores, countCards } from '../src/lib/eventForm.js'
+export { rankRoster } from '../src/lib/nameSearch.js'
 export { React }

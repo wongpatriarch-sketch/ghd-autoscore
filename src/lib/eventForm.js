@@ -14,8 +14,16 @@ export const countCards = cards => cards.filter(hasCoaches).length
 // 一张训练 / 彩排卡片合不合格：教官必须填，参训可以留空（对外带训时就只有教官、没有参训队员）。
 // 合格返回空串，否则返回给用户看的提示
 function checkCard (card, label, mayBeBlank) {
+  const groups = card.partialGroups || []
+  for (const [i, group] of groups.entries()) {
+    const row = `${label}的第 ${i + 1} 行部分参训`
+    if (!parseNames(group.participants).length) return `${row}缺少名单，请填写或移除这一行`
+    if (!(group.hours >= 0.5 && Number.isInteger(group.hours * 2) && group.hours < card.hours)) {
+      return `${row}时长须以 0.5 小时为单位，并短于本场的 ${card.hours} 小时，请核对`
+    }
+  }
   if (hasCoaches(card)) return ''
-  if (parseNames(card.participants).length) return `${label}填了参训队员，却没有填教官。教官不能为空，参训可以留空`
+  if (groups.length || parseNames(card.participants).length) return `${label}填了参训队员，却没有填教官。教官不能为空，参训可以留空`
   // 教官、参训都是空的：这张卡片等于没用上。删不掉的那一张（彩排环节至少留 1 张卡片）留空就表示"没有彩排"
   return mayBeBlank ? '' : `${label}的教官和参训都是空的，不需要的话请点 － 删掉这张卡片`
 }
@@ -48,35 +56,39 @@ export function validateEventForm ({ activityName, headCoaches, trainings, rehea
 // 正式活动按参加时长计分，场务每人固定 +0.5。
 // resolutions：名单里不在名册中的名字怎么处理——null 表示忽略，字符串表示改记到那位队员名下
 export function computeEventScores ({ headCoaches, trainings, rehearsals, formal, rosterSet, dupSet }, resolutions = {}) {
-  const resolve = (name) => {
-    if (rosterSet.has(name)) return name
-    const r = resolutions[name]
-    return r ? r : null // 未处理或忽略 -> null
-  }
-  const parts = {} // name -> { head, training, rehearsal, formal, stage }
-  const add = (rawName, key, val) => {
-    const name = resolve(rawName)
-    if (!name) return
-    if (!parts[name]) parts[name] = { head: 0, training: 0, rehearsal: 0, formal: 0, stage: 0 }
+  // 先应用人工修正再去重，两个错名也可能指向同一位队员。
+  const resolvedNames = text => new Set(parseNames(text)
+    .map(name => rosterSet.has(name) ? name : resolutions[name])
+    .filter(name => rosterSet.has(name)))
+  const parts = Object.create(null)
+  const add = (name, key, val) => {
+    parts[name] ??= { head: 0, training: 0, rehearsal: 0, formal: 0, stage: 0 }
     parts[name][key] = round4(parts[name][key] + val)
   }
-  parseNames(headCoaches).forEach(n => add(n, 'head', 2.0))
-  trainings.forEach(t => {
-    parseNames(t.coaches).forEach(n => add(n, 'training', t.hours))
-    parseNames(t.participants).forEach(n => add(n, 'training', t.hours))
-  })
-  rehearsals.forEach(r => {
-    parseNames(r.coaches).forEach(n => add(n, 'rehearsal', r.hours))
-    parseNames(r.participants).forEach(n => add(n, 'rehearsal', r.hours))
-  })
-  parseNames(formal.participants).forEach(n => add(n, 'formal', formal.hours))
-  parseNames(formal.stageCrew).forEach(n => add(n, 'stage', 0.5))
+  resolvedNames(headCoaches).forEach(n => add(n, 'head', 2))
+  for (const [cards, key, kind] of [[trainings, 'training', '训练'], [rehearsals, 'rehearsal', '彩排']]) {
+    for (const [index, card] of cards.entries()) {
+      const seen = new Set([...resolvedNames(card.coaches), ...resolvedNames(card.participants)])
+      seen.forEach(name => add(name, key, card.hours))
+      for (const group of card.partialGroups || []) {
+        for (const name of resolvedNames(group.participants)) {
+          const session = `第 ${index + 1} 次${kind}`
+          if (seen.has(name)) return { error: `${session}的「${name}」出现在多份名单中，请核对其实际参训时长，只保留一处。` }
+          seen.add(name)
+          add(name, key, group.hours)
+          const times = parts[name].partialAttendance ??= []
+          times.push({ key, session, hours: group.hours })
+        }
+      }
+    }
+  }
+  resolvedNames(formal.participants).forEach(n => add(n, 'formal', formal.hours))
+  resolvedNames(formal.stageCrew).forEach(n => add(n, 'stage', 0.5))
 
   const rows = Object.entries(parts).map(([name, p]) => {
     const total = round4(p.head + p.training + p.rehearsal + p.formal + p.stage)
     return { name, ...p, total, duplicate: dupSet.has(name) }
   }).sort((a, b) => b.total - a.total)
-  const scores = {}
-  rows.forEach(r => { if (r.total) scores[r.name] = r.total })
+  const scores = Object.fromEntries(rows.filter(r => r.total).map(r => [r.name, r.total]))
   return { rows, scores }
 }

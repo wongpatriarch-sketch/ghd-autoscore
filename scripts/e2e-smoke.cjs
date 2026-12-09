@@ -63,7 +63,7 @@ const rowAction = (type, action) => app.run(`(() => {
 })()`)
 // 结算页"名单校验预警"里，把某个未知名修正成名单里的队员（或选择忽略）
 const resolveUnknown = (name, value) => app.run(`(() => {
-  const row = [...document.querySelectorAll('select')].map(s => s.closest('.flex.items-center.gap-3')).find(x => x && x.querySelector('.text-amber-200') && x.querySelector('.text-amber-200').textContent === ${JSON.stringify(name)})
+  const row = [...document.querySelectorAll('fieldset')].find(x => x.querySelector('legend')?.textContent === ${JSON.stringify(name)})
   if (!row) return 'no row'
   const el = row.querySelector('select')
   Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, ${JSON.stringify(value)})
@@ -106,6 +106,62 @@ async function layoutOf (file) {
     headerHeight: ws.getRow(1).height,
     frozen: ws.views[0] ? ws.views[0].state : null
   }
+}
+
+async function checkPartialAttendance (names, before) {
+  r.section('部分参训：时长校验、搜索纠错、重复名单、写入与撤销')
+  await openProjectCard()
+  await app.waitFor("document.body.innerText.includes('在册有效队员')", '工作区')
+  await app.nav('活动积分结算')
+  const title = '部分参训测试'
+  const typo = names[2] + '误'
+  await app.setValue('input[placeholder="如：国庆出旗"]', 0, title)
+  await app.setValue('input[placeholder="如：张三，李四"]', 0, names[0])
+  await clickCardButton('新增卡片', 0)
+  await app.selectOption('select', 0, '2')
+  await app.setValue('textarea', 0, names[0])
+  await app.setValue('textarea', 1, names[1])
+  await app.setValue('textarea', 2, names[1])
+  await app.setValue('textarea', 4, names[3])
+  await app.click('＋ 部分参训')
+  await app.selectOption('select', 1, '1.5')
+  await app.setValue('textarea[aria-label="第 1 次训练部分参训第 1 组名单"]', 0, typo)
+  await app.selectOption('select', 0, '1')
+  await app.click('生成预览')
+  r.check(await has('时长须以 0.5 小时为单位') && await has('原选 1.5 小时'), '缩短整场后保留原值并阻止预览')
+  await app.selectOption('select', 0, '2')
+  await app.run("[...document.querySelectorAll('button')].filter(b => b.textContent === '＋ 部分参训')[1].click()")
+  await app.setValue('textarea[aria-label="第 1 次彩排部分参训第 1 组名单"]', 0, names[2])
+  await app.click('生成预览')
+  const select = 'fieldset select'
+  const search = 'fieldset input[type=search]'
+  r.check(await app.waitFor("!!document.querySelector('fieldset select')", '修正名单') &&
+    await app.run("document.querySelector('fieldset select').value === ''") && await has('训练1部分参训'), '部分参训的错名标出来源，默认忽略')
+  r.check(await app.run(`[...document.querySelectorAll('fieldset button')].some(b => b.textContent === ${JSON.stringify(names[2])})`), '近似姓名出现在推荐里')
+  await app.setValue(search, 0, names[1])
+  await app.selectOption(select, 0, names[1])
+  await app.click('确认并继续')
+  r.check(await has('出现在多份名单中') && !(await has('结算预览 ·')), '修正后与全程名单冲突时保留修正窗口')
+  await app.setValue(search, 0, '绝无此名测试')
+  r.check(await has('没有匹配的队员') && await app.run(`document.querySelector('fieldset select').value === ${JSON.stringify(names[1])}`), '无搜索结果时保留已有选择')
+  await app.setValue(search, 0, names[2].slice(-1))
+  await app.selectOption(select, 0, names[2])
+  await app.click('确认并继续')
+  r.check(await has('结算预览 · ' + title) && await has('第 1 次训练 · 1.5 小时') && await has('第 1 次彩排 · 0.5 小时'), '同一队员的两次实际参训时长都出现在预览')
+  await app.click('确认写入 Excel')
+  r.check(await app.waitFor(`document.body.innerText.includes(${JSON.stringify('已追加活动列「' + title + '」')})`, '部分参训写入'), '活动写入成功')
+  const data = (await svc.readWorkbook(env.excelPath)).data
+  const col = data.activityColumns.find(c => c.name === title).col
+  const member = data.members.find(m => m.name === names[2])
+  const record = readConfig(env).history.at(-1)
+  const old = before.members.find(m => m.name === names[2])
+  r.check(member.extras[col] === 2 && member.f === (old.f || 0) + 2 && record.details[names[2]] === 2, 'Excel 活动列、汇总分和历史流水都计入 2 分')
+  await app.nav('历史流水与撤销')
+  await rowAction('新建大型活动', '撤销')
+  await app.click('确认撤销')
+  await app.waitFor(`document.body.innerText.includes(${JSON.stringify('已撤销「' + title + '」')})`, '撤销部分参训活动')
+  const diff = await compareWorkbooks(env.samplePath, env.excelPath)
+  r.check(!diff.valueChanged.length && !diff.added.length && !diff.removed.length && readConfig(env).history.at(-1).status === 'undone', '撤销整次活动后所有单元格数值恢复，历史状态正确')
 }
 
 async function main () {
@@ -489,7 +545,9 @@ async function main () {
     r.check(lay0.headerHeight === lay2.headerHeight && lay0.frozen === lay2.frozen, `表头行高、冻结窗格与最初一致（${lay0.headerHeight} / ${lay0.frozen}）`)
   }
 
-  // ============ 12. 界面异常 ============
+  await checkPartialAttendance(names, d0)
+
+  // ============ 界面异常 ============
   r.section('界面异常')
   r.check(app.rendererErrors.length === 0, '整个过程中界面没有抛出异常或打印错误' + (app.rendererErrors.length ? `：${app.rendererErrors.slice(0, 3).join(' | ')}` : ''))
 }
