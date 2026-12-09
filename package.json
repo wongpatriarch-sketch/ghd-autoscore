@@ -1,7 +1,7 @@
 {
   "name": "ghd-autoscore",
   "productName": "国护积分管理",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "国旗护卫队单机版积分管理与统计工具",
   "author": "国旗护卫队",
   "license": "MIT",
@@ -53,6 +53,10 @@
     "win": {
       "target": "nsis",
       "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
     },
     "mac": {
       "target": "dmg"
